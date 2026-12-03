@@ -1186,25 +1186,20 @@ class FBGroupPosterApp:
                         content = resp.read().decode("utf-8-sig")
                 except Exception as e_url:
                     self.log(f"🔒 Sheet Báo Cáo yêu cầu đăng nhập Google ({e_url}) -> Đang đọc qua Chrome Profile...")
-                    with sync_playwright() as p:
-                        ctx, pg = self._launch_fb_context(p, FB_CHROME_PROFILE_DIR, viewport={"width": 1200, "height": 800})
+                    p_inst = None
+                    ctx = None
+                    pg = None
+                    try:
+                        p_inst = sync_playwright().start()
+                        ctx, pg = self._launch_fb_context(p_inst, FB_CHROME_PROFILE_DIR, viewport={"width": 1200, "height": 800})
                         pg.goto(report_url, wait_until="domcontentloaded", timeout=45000)
                         time.sleep(3.0)
 
-                        if "accounts.google.com" in pg.url:
-                            self.log("🔐 Vui lòng đăng nhập Google trên cửa sổ Chrome vừa mở (chờ bạn đăng nhập tối đa 180s)...")
-                            logged_in = False
-                            for _ in range(180):
-                                if "accounts.google.com" not in pg.url and "docs.google.com/spreadsheets/d/" in pg.url:
-                                    logged_in = True
-                                    self.log("✅ Đã nhận diện đăng nhập Google thành công! Đang tải dữ liệu...")
-                                    time.sleep(3.0)
-                                    break
-                                time.sleep(1.0)
-                            if not logged_in:
-                                self.log("⚠️ Hết thời gian chờ đăng nhập Google (180s). Vui lòng thử lại sau khi đăng nhập xong.")
-                                ctx.close()
-                                return
+                        ok_auth, ctx, p_inst, pg, _ = self._ensure_google_sheet_session(
+                            ctx, p_inst, pg, report_url, True
+                        )
+                        if not ok_auth:
+                            return
 
                         try:
                             content = pg.evaluate("""async (url) => {
@@ -1220,7 +1215,22 @@ class FBGroupPosterApp:
                                 content = pg.locator("body").inner_text()
                             except Exception:
                                 pass
-                        ctx.close()
+                    finally:
+                        try:
+                            if pg:
+                                pg.close()
+                        except Exception:
+                            pass
+                        try:
+                            if ctx:
+                                ctx.close()
+                        except Exception:
+                            pass
+                        try:
+                            if p_inst:
+                                p_inst.stop()
+                        except Exception:
+                            pass
 
                 if not content:
                     self.log("❌ Không lấy được nội dung Sheet Báo Cáo (chưa đăng nhập Google hoặc không có quyền truy cập).")
@@ -1652,6 +1662,11 @@ class FBGroupPosterApp:
                 self.cmb_account.config(state="disabled" if state == "disabled" else "readonly")
             except Exception:
                 pass
+        if state == "normal" and hasattr(self, "btn_stop_auto") and self.btn_stop_auto is not None:
+            try:
+                self.btn_stop_auto.config(state="disabled")
+            except Exception:
+                pass
 
     # ----------------- ĐỒNG BỘ KHO NHÓM LÊN TAB DANH_SACH_NHOM (GOOGLE DRIVE) -----------------
     def sync_groups_to_google_sheet(self, context=None, silent=False):
@@ -1683,19 +1698,11 @@ class FBGroupPosterApp:
             sheet_page.goto(report_url, wait_until="domcontentloaded", timeout=45000)
             time.sleep(4.0)
 
-            if "accounts.google.com" in sheet_page.url:
-                self.log("🔐 Chrome Profile chưa đăng nhập Google! Mời bạn đăng nhập trên tab vừa mở (chờ tối đa 180s)...")
-                logged_in = False
-                for _ in range(180):
-                    if "accounts.google.com" not in sheet_page.url and "docs.google.com/spreadsheets/d/" in sheet_page.url:
-                        logged_in = True
-                        self.log("✅ Đã nhận diện đăng nhập Google thành công! Tiếp tục đồng bộ...")
-                        time.sleep(3.0)
-                        break
-                    time.sleep(1.0)
-                if not logged_in:
-                    self.log("⚠️ Hết thời gian chờ đăng nhập Google (180s). Bỏ qua đồng bộ nhóm lên Sheet.")
-                    return False
+            ok_auth, context, p_instance, sheet_page, close_context_after = self._ensure_google_sheet_session(
+                context, p_instance, sheet_page, report_url, close_context_after
+            )
+            if not ok_auth:
+                return False
 
             # Tìm tab target_tab trên thanh tab (so khớp chính xác để không nhầm Danh_Sach_Nhom và Danh_Sach_Nhom_2)
             tab_info = sheet_page.evaluate("""(targetTab) => {
@@ -1878,19 +1885,11 @@ class FBGroupPosterApp:
             sheet_page.goto(report_url, wait_until="domcontentloaded", timeout=45000)
             time.sleep(4.0)
 
-            if "accounts.google.com" in sheet_page.url:
-                self.log("🔐 Chrome Profile chưa đăng nhập Google! Mời bạn đăng nhập trên tab vừa mở (chờ tối đa 180s)...")
-                logged_in = False
-                for _ in range(180):
-                    if "accounts.google.com" not in sheet_page.url and "docs.google.com/spreadsheets/d/" in sheet_page.url:
-                        logged_in = True
-                        self.log("✅ Đã nhận diện đăng nhập Google thành công! Tiếp tục đọc dữ liệu...")
-                        time.sleep(3.0)
-                        break
-                    time.sleep(1.0)
-                if not logged_in:
-                    self.log("⚠️ Hết thời gian chờ đăng nhập Google (180s). Bỏ qua.")
-                    return False
+            ok_auth, context, p_instance, sheet_page, close_context_after = self._ensure_google_sheet_session(
+                context, p_instance, sheet_page, report_url, close_context_after
+            )
+            if not ok_auth:
+                return False
 
             tab_info = sheet_page.evaluate("""(targetTab) => {
                 const tabs = Array.from(document.querySelectorAll('.docs-sheet-tab'));
@@ -3021,19 +3020,11 @@ class FBGroupPosterApp:
             sheet_page.goto(report_url, wait_until="domcontentloaded", timeout=45000)
             time.sleep(5.0)
 
-            if "accounts.google.com" in sheet_page.url:
-                self.log("🔐 Chrome Profile chưa đăng nhập Google! Mời bạn đăng nhập Google trên tab vừa mở (chờ tối đa 180s)...")
-                logged_in = False
-                for _ in range(180):
-                    if "accounts.google.com" not in sheet_page.url and "docs.google.com/spreadsheets/d/" in sheet_page.url:
-                        logged_in = True
-                        self.log("✅ Đã đăng nhập Google thành công! Tiếp tục chèn báo cáo...")
-                        time.sleep(3.0)
-                        break
-                    time.sleep(1.0)
-                if not logged_in:
-                    self.log("⚠️ Hết thời gian chờ đăng nhập Google (180s). Báo cáo đã được lưu an toàn tại CSV máy tính.")
-                    return
+            ok_auth, context, p_instance, sheet_page, close_context_after = self._ensure_google_sheet_session(
+                context, p_instance, sheet_page, report_url, close_context_after
+            )
+            if not ok_auth:
+                return
 
             # Đảm bảo chắc chắn đang thao tác trên thẻ Báo cáo (Trang tính 1)
             tab1_rect = sheet_page.evaluate("""() => {
@@ -3096,6 +3087,98 @@ class FBGroupPosterApp:
                     p_instance.stop()
                 except Exception:
                     pass
+
+    def _is_google_auth_required(self, page):
+        try:
+            url = (page.url or "").lower()
+            if "accounts.google.com" in url:
+                return True
+            title = (page.title() or "").lower()
+            if "đăng nhập" in title or "sign in" in title:
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _wait_google_auth_via_native_chrome(self, context, p_instance, sheet_page, target_url):
+        try:
+            if sheet_page:
+                sheet_page.close()
+        except Exception:
+            pass
+        try:
+            if context:
+                context.close()
+        except Exception:
+            pass
+        try:
+            if p_instance:
+                p_instance.stop()
+        except Exception:
+            pass
+
+        self._release_profile_lock(FB_CHROME_PROFILE_DIR)
+        chrome_path = find_chrome_executable()
+
+        self.log("=" * 60)
+        self.log("🔐 GOOGLE YÊU CẦU ĐĂNG NHẬP / XÁC MINH DANH TÍNH!")
+        self.log("👉 App đã TẠM DỪNG và mở Chrome nguyên bản (tránh bị Google chặn chạy vòng).")
+        self.log("👉 Bạn hãy nhập mật khẩu mới & xác minh cho tới khi mở được Google Sheet.")
+        self.log("💡 Xác minh xong hãy ĐÓNG CỬA SỔ CHROME lại — App sẽ TỰ ĐỘNG chạy tiếp!")
+        self.log("=" * 60)
+
+        try:
+            if hasattr(self, "status_bar"):
+                self.root.after(0, lambda: self.status_bar.config(
+                    text="🔐 Đang đứng chờ bạn xác minh Google trên Chrome... (Xong hãy ĐÓNG cửa sổ Chrome để tiếp tục)"
+                ))
+            if hasattr(self, "btn_stop_auto"):
+                self.root.after(0, lambda: self.btn_stop_auto.config(state="normal"))
+        except Exception:
+            pass
+
+        cmd = [
+            chrome_path,
+            f"--user-data-dir={FB_CHROME_PROFILE_DIR}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            target_url,
+        ]
+        proc = subprocess.Popen(cmd)
+
+        while proc.poll() is None:
+            if self.stop_requested:
+                break
+            time.sleep(1.0)
+
+        if self.stop_requested:
+            self.log("🛑 Đã dừng theo yêu cầu của bạn trong lúc chờ xác minh Google.")
+            return None, None, None
+
+        self.log("✅ Đã ghi nhận bạn đóng Chrome sau khi xác minh Google! Đang mở lại để tiếp tục...")
+        time.sleep(1.5)
+
+        new_p = sync_playwright().start()
+        new_ctx, _ = self._launch_fb_context(new_p, FB_CHROME_PROFILE_DIR)
+        new_page = new_ctx.new_page()
+        new_page.goto(target_url, wait_until="domcontentloaded", timeout=45000)
+        time.sleep(4.0)
+        return new_ctx, new_p, new_page
+
+    def _ensure_google_sheet_session(self, context, p_instance, sheet_page, target_url, close_context_after):
+        attempts = 0
+        while self._is_google_auth_required(sheet_page):
+            if attempts >= 2:
+                self.log("⚠️ Sau nhiều lần mở nhưng Google vẫn chưa hoàn tất xác minh. Dữ liệu vẫn an toàn tại máy tính.")
+                return False, context, p_instance, sheet_page, close_context_after
+            attempts += 1
+            context, p_instance, sheet_page = self._wait_google_auth_via_native_chrome(
+                context, p_instance, sheet_page, target_url
+            )
+            if sheet_page is None:
+                return False, None, None, None, False
+            close_context_after = True
+        return True, context, p_instance, sheet_page, close_context_after
 
     def _release_profile_lock(self, profile_dir):
         if sys.platform != "win32":
@@ -3452,28 +3535,14 @@ class FBGroupPosterApp:
                     self.log(f"❌ Lỗi tại nhóm {group_url}: {e}")
                     continue
 
-            if auto_report and posted_records:
-                if active_acc.get("id") == "default":
-                    self.write_reports_to_google_sheet(context, posted_records)
-                    self.sync_groups_to_google_sheet(context=context, silent=True)
-                    try:
-                        context.close()
-                    except Exception:
-                        pass
-                else:
-                    try:
-                        context.close()
-                    except Exception:
-                        pass
-                    need_external_report = True
-            else:
-                try:
-                    context.close()
-                except Exception:
-                    pass
+            try:
+                context.close()
+            except Exception:
+                pass
+            need_external_report = bool(auto_report and posted_records)
 
         if need_external_report:
-            self.log("📊 Dùng Profile chính đã lưu Google để tự động dán báo cáo lên Sheet...")
+            self.log("📊 Đang mở Google Sheet (Profile chính) để dán báo cáo và đồng bộ Kho Nhóm...")
             self.write_reports_to_google_sheet(None, posted_records)
             self.sync_groups_to_google_sheet(context=None, silent=True)
 
@@ -3886,31 +3955,15 @@ class FBGroupPosterApp:
                         self.log(f"❌ Lỗi xử lý tại nhóm {group_url}: {e}")
                         continue
 
-                # Hoàn tất vòng lặp đăng FB
-                if posted_records:
-                    if active_acc.get("id") == "default":
-                        self.log(f"📊 Đang tự động ghi {len(posted_records)} bài vừa đăng lên Google Sheet Báo Cáo...")
-                        self.write_reports_to_google_sheet(context, posted_records)
-                        self.sync_groups_to_google_sheet(context=context, silent=True)
-                        try:
-                            context.close()
-                        except Exception:
-                            pass
-                        self.log(f"✅ ĐÃ TỰ ĐỘNG BÁO CÁO THÀNH CÔNG {len(posted_records)} LINK BÀI LÊN DÒNG 5 CỦA SHEET BÁO CÁO!")
-                    else:
-                        try:
-                            context.close()
-                        except Exception:
-                            pass
-                        need_external_report = True
-                else:
-                    try:
-                        context.close()
-                    except Exception:
-                        pass
+                # Hoàn tất vòng lặp đăng FB -> thoát hẳn Playwright trước khi mở Sheet (tránh lỗi xác minh Google)
+                try:
+                    context.close()
+                except Exception:
+                    pass
+                need_external_report = bool(posted_records)
 
             if need_external_report and posted_records:
-                self.log(f"📊 Dùng Profile chính đã lưu Google để tự động dán {len(posted_records)} bài lên Sheet Báo Cáo...")
+                self.log(f"📊 Đang mở Google Sheet (Profile chính) để tự động dán {len(posted_records)} bài lên Sheet Báo Cáo...")
                 self.write_reports_to_google_sheet(None, posted_records)
                 self.sync_groups_to_google_sheet(context=None, silent=True)
                 self.log(f"✅ ĐÃ TỰ ĐỘNG BÁO CÁO THÀNH CÔNG {len(posted_records)} LINK BÀI LÊN DÒNG 5 CỦA SHEET BÁO CÁO!")
